@@ -66,10 +66,49 @@ function _readCharFields(charCtx, charInfoFull, requestedFields) {
     return result;
 }
 
+export function getActiveExternalTools() {
+    const raw = globalThis.stCopilotExternalTools;
+    if (!Array.isArray(raw) || raw.length === 0) return [];
+    const builtInNames = new Set(TOOL_DEFINITIONS.map(t => t.name));
+    const seen = new Set();
+    const active = [];
+    for (const t of raw) {
+        if (!t || typeof t !== 'object') continue;
+        const name = typeof t.name === 'string' ? t.name.trim() : '';
+        if (!name || typeof t.execute !== 'function') continue;
+        if (builtInNames.has(name) || seen.has(name)) continue;
+        if (typeof t.isEnabled === 'function') {
+            let enabled = false;
+            try { enabled = Boolean(t.isEnabled()); } catch (_) { enabled = false; }
+            if (!enabled) continue;
+        }
+        seen.add(name);
+        active.push(t);
+    }
+    return active;
+}
+
+function _normalizeExternalToolDef(t) {
+    const name = t.name.trim();
+    const schema = (t.parameters && typeof t.parameters === 'object')
+        ? t.parameters
+        : { type: 'object', properties: {} };
+    return {
+        name,
+        label: (typeof t.label === 'string' && t.label.trim()) ? t.label.trim() : name,
+        icon: t.icon,
+        description: typeof t.description === 'string' ? t.description : '',
+        schema,
+        external: true,
+    };
+}
+
 export function getEnabledTools() {
     const s = getEffectiveSettings();
     if (!s.toolsEnabled) return [];
-    return TOOL_DEFINITIONS.filter(t => s[t.settingKey] !== false);
+    const builtIn = TOOL_DEFINITIONS.filter(t => s[t.settingKey] !== false);
+    const external = getActiveExternalTools().map(_normalizeExternalToolDef);
+    return [...builtIn, ...external];
 }
 
 export function buildAnthropicToolsPayload() {
@@ -1124,7 +1163,18 @@ export async function executeTool(toolName, toolInput, options) {
                     : 'Use "index" values in chat-changes proposals for precise targeting.',
             };
         }
-        default: return { error: `Unknown tool: ${toolName}` };
+        default: {
+            const ext = getActiveExternalTools().find(t => t.name.trim() === toolName);
+            if (ext) {
+                try {
+                    const res = await ext.execute(toolInput ?? {});
+                    return res === undefined ? { ok: true } : res;
+                } catch (e) {
+                    return { error: e?.message || String(e) };
+                }
+            }
+            return { error: `Unknown tool: ${toolName}` };
+        }
     }
 }
 
@@ -1197,7 +1247,10 @@ export const DSML_BLOCK_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*(?:
 const DSML_INVOKE_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*invoke\s+name\s*=\s*"([^"]+)"\s*>([\s\S]*?)<\/\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*invoke\s*>/gi;
 const DSML_PARAM_RE = /<\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*parameter\s+name\s*=\s*"([^"]+)"(?:\s+string\s*=\s*"(true|false)")?\s*>([\s\S]*?)<\/\s*(?:｜|\|\s*\|)\s*DSML\s*(?:｜|\|\s*\|)\s*parameter\s*>/gi;
 
-const KNOWN_TOOL_NAMES = () => new Set(TOOL_DEFINITIONS.map(t => t.name));
+const KNOWN_TOOL_NAMES = () => new Set([
+    ...TOOL_DEFINITIONS.map(t => t.name),
+    ...getActiveExternalTools().map(t => t.name.trim()),
+]);
 
 export function parseDSMLToolCalls(text) {
     if (typeof text !== 'string' || !text.includes('DSML')) return [];
@@ -1343,9 +1396,12 @@ export function buildToolCallsSystemBlock({ settings = null, previewState = null
         return `{${lines.join(',\n    ')}}`;
     };
 
-    const toolsList = tools.map(t =>
-        `- **${t.name}**: ${t.description} | Params: ${formatSchemaProps(t.schema.properties)}`
-    ).join("\n");
+    const toolsList = tools.map(t => {
+        const req = t.external && Array.isArray(t.schema?.required) && t.schema.required.length
+            ? ` | Required: ${t.schema.required.join(', ')}`
+            : '';
+        return `- **${t.name}**: ${t.description} | Params: ${formatSchemaProps(t.schema?.properties)}${req}`;
+    }).join("\n");
 
     let prompt = s.toolsSystemPrompt
         ? expandReadOnlyPromptMacros(s.toolsSystemPrompt, { settings: effectiveSettings, previewState })

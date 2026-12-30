@@ -10,7 +10,18 @@ export function createToolCallEl(tc) {
     item.className = 'scp-tool-call-item scp-inline-tool-call';
     item.dataset.toolId = tc.id;
     const def = TOOL_DEFINITIONS.find(d => d.name === tc.name);
-    const iconClass = def?.icon || 'fa-screwdriver-wrench';
+    const ext = !def && Array.isArray(globalThis.stCopilotExternalTools)
+        ? globalThis.stCopilotExternalTools.find(t => t && typeof t.name === 'string' && t.name.trim() === tc.name)
+        : null;
+    const displayLabel = def?.label || (typeof ext?.label === 'string' && ext.label.trim()) || tc.name;
+    const rawIcon = def?.icon || (typeof ext?.icon === 'string' ? ext.icon.trim() : '');
+    const resolvedIconHtml = !rawIcon
+        ? '<i class="fa-solid fa-screwdriver-wrench" style="font-size:11px"></i>'
+        : /^(?:fa-(?:solid|regular|brands)|fa[srb])\s+/i.test(rawIcon)
+            ? `<i class="${escHtml(rawIcon)}" style="font-size:11px"></i>`
+            : /^fa-[a-z0-9-]+$/i.test(rawIcon)
+                ? `<i class="fa-solid ${escHtml(rawIcon)}" style="font-size:11px"></i>`
+                : `<span style="font-size:11px;line-height:1">${escHtml(rawIcon)}</span>`;
 
     const isWarning = tc.status === 'warning';
     const statusClass = tc.status === 'running' ? 'running' : tc.status === 'error' ? 'error' : isWarning ? 'warning' : 'done';
@@ -20,11 +31,11 @@ export function createToolCallEl(tc) {
     const spinnerHtml = tc.status === 'running' ? '<span class="scp-tool-spin">⟳</span> ' : '';
     const iconHtml = tc.status === 'running'
         ? '<span class="scp-tool-spin" style="font-size:11px">⟳</span>'
-        : `<i class="fa-solid ${iconClass}" style="font-size:11px"></i>`;
+        : resolvedIconHtml;
 
     item.innerHTML = `<div class="scp-tool-call-header">
 <div class="scp-tool-call-icon ${statusClass}" ${isWarning ? `style="${colorStyle}"` : ''}>${iconHtml}</div>
-<div class="scp-tool-call-name">${escHtml(def?.label || tc.name)}</div>
+<div class="scp-tool-call-name">${escHtml(displayLabel)}</div>
 <div class="scp-tool-call-status ${statusClass}" ${isWarning ? `style="${colorStyle}"` : ''}>${spinnerHtml}${escHtml(statusLabel)}</div>
 <div class="scp-tool-call-chevron">▶</div>
 </div>

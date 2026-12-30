@@ -26,6 +26,12 @@ export let ST_Host = null;
 export let extVersion = '?';
 export let __extPath = 'third-party/ST-Copilot';
 
+// Load-order independent external tools registry & capability marker.
+globalThis.stCopilotExternalTools = Array.isArray(globalThis.stCopilotExternalTools)
+    ? globalThis.stCopilotExternalTools
+    : [];
+globalThis.__stCopilotExternalToolsSupported = true;
+
 const modulePath = new URL(import.meta.url).pathname.match(/\/scripts\/extensions\/(.+)\/[^\/]+\.js$/);
 if (modulePath) __extPath = decodeURI(modulePath[1]).replace(/\/src$/, '');
 
