@@ -25991,15 +25991,55 @@ function _pruneHtmlBlockRegistry() {
     }
 }
 
+function _escOocHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function _countOocWords(text) {
+    return String(text ?? '').trim().split(/\s+/).filter(Boolean).length;
+}
+
+function _buildOocDirectionCard(code) {
+    const rawTrimmed = code.replace(/\r\n/g, '\n').trim();
+    const normalized = /^\[ooc:/i.test(rawTrimmed) ? rawTrimmed : `[OOC: ${rawTrimmed}]`;
+    const firstLine = rawTrimmed.split('\n').map(l => l.trim()).find(Boolean) || '';
+    const hadOuterBracket = /^\[ooc:\s*/i.test(firstLine);
+    let preview = firstLine.replace(/^\[ooc:\s*/i, '');
+    if (preview.endsWith(']')) {
+        const opens = (preview.match(/\[/g) || []).length;
+        const closes = (preview.match(/\]/g) || []).length;
+        if (closes > opens || (hadOuterBracket && closes === 1 && opens === 0)) {
+            preview = preview.slice(0, -1).trim();
+        }
+    }
+    if (preview.length > 70) preview = `${preview.slice(0, 69).trimEnd()}…`;
+    if (!preview) preview = 'Direction';
+    const wordCount = _countOocWords(rawTrimmed);
+    const escapedPreview = _escOocHtml(preview);
+    const escapedText = _escOocHtml(normalized);
+    return `<div class="scp-ooc-card"><div class="scp-ooc-header"><button type="button" class="scp-ooc-toggle" aria-expanded="false" title="Expand to inspect or edit"><i class="fa-solid fa-chevron-right scp-ooc-chevron" aria-hidden="true"></i><i class="fa-solid fa-clapperboard scp-ooc-icon" aria-hidden="true"></i><span class="scp-ooc-badge">OOC</span><span class="scp-ooc-preview">${escapedPreview}</span><span class="scp-ooc-wc">~${wordCount}w</span></button><div class="scp-ooc-actions"><button type="button" class="scp-ooc-btn scp-ooc-insert-btn" title="Insert into SillyTavern chat input (never auto-sends)"><i class="fa-solid fa-arrow-turn-down" aria-hidden="true"></i><span>Insert</span></button><button type="button" class="scp-ooc-btn scp-ooc-copy-btn" title="Copy to clipboard"><i class="fa-regular fa-copy" aria-hidden="true"></i><span>Copy</span></button></div></div><div class="scp-ooc-body"><textarea class="scp-ooc-textarea" spellcheck="false" aria-label="Editable OOC direction">${escapedText}</textarea></div></div>`;
+}
+
 function renderMarkdown(text) {
     const codeBlocks = [];
     let out = text.replace(/```([\w+#.-]*)[\t ]*\r?\n([\s\S]*?)```|```([\s\S]*?)```/g, (_, lang = '', fencedCode, compactCode) => {
         const code = fencedCode ?? compactCode;
-        if (lang && lang.toLowerCase() === 'html') {
+        const langLower = lang.toLowerCase();
+        if (langLower === 'html') {
             const id = `scp-hb-${state.htmlBlockCounter++}`;
             state.htmlBlockRegistry.set(id, code.trim());
             _pruneHtmlBlockRegistry();
             return `\x00H${id}\x00`;
+        }
+        if (langLower === 'ooc' || langLower === 'scene-direction' || /^\[ooc:/i.test(code.trim())) {
+            const i = codeBlocks.length;
+            codeBlocks.push(_buildOocDirectionCard(code));
+            return `\x00B${i}\x00`;
         }
         const i = codeBlocks.length;
         const escaped = code.replace(/\r?\n$/, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -26287,7 +26327,99 @@ function createInertHTMLBlockEl(code) {
     return wrap;
 }
 
+let _oocHandlersBound = false;
+
+function _flashOocBtn(btn, activeLabel, activeIconClass, idleLabel, idleIconClass, delayMs) {
+    const label = btn.querySelector('span');
+    const iconEl = btn.querySelector('i');
+    if (!label || !iconEl) return;
+    clearTimeout(btn._oocFlashTimer);
+    label.textContent = activeLabel;
+    iconEl.className = activeIconClass;
+    btn.classList.add('is-flashed');
+    btn._oocFlashTimer = setTimeout(() => {
+        label.textContent = idleLabel;
+        iconEl.className = idleIconClass;
+        btn.classList.remove('is-flashed');
+        btn._oocFlashTimer = null;
+    }, delayMs);
+}
+
+function _ensureOocCardHandlers() {
+    if (_oocHandlersBound || typeof document === 'undefined') return;
+    _oocHandlersBound = true;
+
+    document.addEventListener('click', async event => {
+        const target = event.target?.closest?.('.scp-ooc-toggle, .scp-ooc-copy-btn, .scp-ooc-insert-btn');
+        if (!target) return;
+        const card = target.closest('.scp-ooc-card');
+        if (!card) return;
+
+        if (target.classList.contains('scp-ooc-toggle')) {
+            event.stopPropagation();
+            const expanded = card.classList.toggle('expanded');
+            target.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            if (expanded) {
+                const ta = card.querySelector('.scp-ooc-textarea');
+                if (ta) {
+                    ta.style.height = 'auto';
+                    ta.style.height = `${Math.min(380, Math.max(160, ta.scrollHeight + 4))}px`;
+                    ta.focus();
+                }
+            }
+            return;
+        }
+
+        if (target.classList.contains('scp-ooc-copy-btn')) {
+            event.stopPropagation();
+            const ta = card.querySelector('.scp-ooc-textarea');
+            const val = ta?.value.trim() || '';
+            if (!val) return;
+            try {
+                if (!await copyText(val)) return;
+                _flashOocBtn(target, 'Copied ✓', 'fa-solid fa-check', 'Copy', 'fa-regular fa-copy', 1500);
+            } catch (_) {
+                globalThis.toastr?.error?.('Could not copy OOC direction.');
+            }
+            return;
+        }
+
+        if (target.classList.contains('scp-ooc-insert-btn')) {
+            event.stopPropagation();
+            const ta = card.querySelector('.scp-ooc-textarea');
+            const val = ta?.value.trim() || '';
+            if (!val) return;
+            const sendEl = document.getElementById('send_textarea');
+            if (!sendEl) {
+                if (globalThis.toastr?.warning) globalThis.toastr.warning('Chat input (#send_textarea) not found.');
+                else console.warn(`[${EXT_DISPLAY}] Chat input (#send_textarea) not found.`);
+                return;
+            }
+            if (sendEl.value.trim() === '') {
+                sendEl.value = `\n\n${val}`;
+                sendEl.dispatchEvent(new Event('input', { bubbles: true }));
+                sendEl.focus();
+                sendEl.setSelectionRange?.(0, 0);
+            } else {
+                sendEl.value = `${sendEl.value.trimEnd()}\n\n${val}`;
+                sendEl.dispatchEvent(new Event('input', { bubbles: true }));
+                sendEl.focus();
+            }
+            _flashOocBtn(target, 'Inserted ✓', 'fa-solid fa-check', 'Insert', 'fa-solid fa-arrow-turn-down', 1800);
+        }
+    });
+
+    document.addEventListener('input', event => {
+        const ta = event.target;
+        if (!ta?.classList?.contains?.('scp-ooc-textarea')) return;
+        const card = ta.closest('.scp-ooc-card');
+        const wc = card?.querySelector('.scp-ooc-wc');
+        if (wc) wc.textContent = `~${_countOocWords(ta.value)}w`;
+    });
+}
+
 function postProcessHTMLBlocks(el, inertHTML = false) {
+    _ensureOocCardHandlers();
     for (const button of el.querySelectorAll('.scp-code-copy')) {
         if (button.dataset.bound) continue;
         button.dataset.bound = '1';

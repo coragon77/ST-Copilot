@@ -5776,3 +5776,162 @@ body.scp-perf-mode .scp-bg-media[src$=".webm"] {
     color: #f0b36a;
     border-color: rgba(255, 165, 64, 0.35);
 }
+
+/* ── OOC Direction Card ──────────────────────────────────────── */
+.scp-ooc-card {
+    min-width: 0;
+    margin: 10px 0;
+    border: var(--scp-border, 1px solid rgba(255, 255, 255, 0.09));
+    border-radius: 10px;
+    background: var(--scp-code-bg, rgba(0, 0, 0, 0.35));
+    overflow: hidden;
+    transition: border-color 0.15s;
+}
+.scp-ooc-card.expanded {
+    border-color: var(--scp-accent-dim, rgba(124, 109, 250, 0.45));
+}
+.scp-ooc-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--scp-header-bg, rgba(255, 255, 255, 0.04));
+    min-width: 0;
+}
+.scp-ooc-toggle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--scp-text, #e2e2e6);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background 0.15s;
+}
+.scp-ooc-toggle:hover,
+.scp-ooc-toggle:focus-visible {
+    background: rgba(255, 255, 255, 0.05);
+    outline: none;
+}
+.scp-ooc-chevron {
+    flex-shrink: 0;
+    font-size: 10px;
+    color: var(--scp-text-muted, #72728a);
+    transition: transform 0.15s ease;
+}
+.scp-ooc-card.expanded .scp-ooc-chevron {
+    transform: rotate(90deg);
+    color: var(--scp-accent, #7c6dfa);
+}
+.scp-ooc-icon {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--scp-accent, #7c6dfa);
+}
+.scp-ooc-badge {
+    flex-shrink: 0;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--scp-accent-bg, rgba(124, 109, 250, 0.12));
+    color: var(--scp-accent, #7c6dfa);
+    border: 1px solid var(--scp-accent-dim, rgba(124, 109, 250, 0.45));
+}
+.scp-ooc-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--scp-text, #e2e2e6);
+}
+.scp-ooc-wc {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-family: var(--scp-font-mono, monospace);
+    color: var(--scp-text-muted, #72728a);
+    margin-left: 2px;
+}
+.scp-ooc-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+.scp-ooc-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border: var(--scp-border, 1px solid rgba(255, 255, 255, 0.09));
+    border-radius: 6px;
+    background: transparent;
+    color: var(--scp-text-muted, #72728a);
+    font-family: var(--scp-font, sans-serif);
+    font-size: 11px;
+    line-height: 1.2;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s, border-color 0.15s;
+}
+.scp-ooc-btn:hover,
+.scp-ooc-btn:focus-visible {
+    color: var(--scp-text, #e2e2e6);
+    background: rgba(255, 255, 255, 0.07);
+    outline: none;
+}
+.scp-ooc-insert-btn {
+    background: var(--scp-accent-bg, rgba(124, 109, 250, 0.12));
+    border-color: var(--scp-accent-dim, rgba(124, 109, 250, 0.45));
+    color: var(--scp-accent, #7c6dfa);
+}
+.scp-ooc-insert-btn:hover,
+.scp-ooc-insert-btn:focus-visible {
+    background: var(--scp-accent, #7c6dfa);
+    border-color: var(--scp-accent, #7c6dfa);
+    color: #fff;
+}
+.scp-ooc-btn.is-flashed {
+    color: var(--scp-success, #4caf7d);
+    border-color: rgba(76, 175, 125, 0.45);
+    background: rgba(76, 175, 125, 0.12);
+}
+.scp-ooc-body {
+    display: none;
+    padding: 8px;
+    border-top: var(--scp-border, 1px solid rgba(255, 255, 255, 0.09));
+}
+.scp-ooc-card.expanded .scp-ooc-body {
+    display: block;
+}
+.scp-ooc-textarea {
+    display: block;
+    width: 100%;
+    min-height: 160px;
+    max-height: 480px;
+    box-sizing: border-box;
+    padding: 8px 10px;
+    border: var(--scp-border, 1px solid rgba(255, 255, 255, 0.09));
+    border-radius: 6px;
+    background: var(--scp-input-bg, rgba(0, 0, 0, 0.30));
+    color: var(--scp-text, #e2e2e6);
+    font-family: var(--scp-font-mono, monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    resize: vertical;
+    outline: none;
+    transition: border-color 0.15s;
+}
+.scp-ooc-textarea:focus {
+    border-color: var(--scp-accent-dim, rgba(124, 109, 250, 0.45));
+}
