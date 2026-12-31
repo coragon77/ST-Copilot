@@ -504,7 +504,9 @@ export async function assembleMessages(session, settings, pendingUserText, pendi
             if ((m.role === 'assistant' && isReadmeDerived(m, currentSwipe)) || (m._tcTemp && m.readmeContext === true)) {
                 // README excerpts and text derived from them must not trigger local outlet expansion.
                 literalMessages.add(outgoing);
-                if (hasContent) onReadmeContext?.();
+                // Only propagate readmeContext for in-flight tool rounds so past README replies
+                // don't lock out local/external tools on subsequent user turns.
+                if (hasContent && m._tcTemp && m.readmeContext === true) onReadmeContext?.();
             }
 
             if (hasAttachedHistory) {
