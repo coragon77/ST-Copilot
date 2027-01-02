@@ -13,6 +13,7 @@ import { getSettings, saveSettings, getCurrentSession, saveSessionsToMetadata, a
 import { _dbgAdd, dbgDownload } from '../utils/util-debug.js';
 import { escHtml, autoResize, showCustomDialog, copyText } from '../utils/util-dom.js';
 import { getCharInfo } from '../utils/util-st.js';
+import { isOocDirectionCodeBlock, normalizeOocDirection, getOocPreview, countOocWords } from '../utils/util-ooc.js';
 import { applyRegexIfEnabled } from '../integrations/integ-regex.js';
 
 import { parseLBChangesFromText, stripLBChangesBlock } from '../features/feature-lorebook-engine.js';
@@ -61,26 +62,10 @@ function _escOocHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-function _countOocWords(text) {
-    return String(text ?? '').trim().split(/\s+/).filter(Boolean).length;
-}
-
 function _buildOocDirectionCard(code) {
-    const rawTrimmed = code.replace(/\r\n/g, '\n').trim();
-    const normalized = /^\[ooc:/i.test(rawTrimmed) ? rawTrimmed : `[OOC: ${rawTrimmed}]`;
-    const firstLine = rawTrimmed.split('\n').map(l => l.trim()).find(Boolean) || '';
-    const hadOuterBracket = /^\[ooc:\s*/i.test(firstLine);
-    let preview = firstLine.replace(/^\[ooc:\s*/i, '');
-    if (preview.endsWith(']')) {
-        const opens = (preview.match(/\[/g) || []).length;
-        const closes = (preview.match(/\]/g) || []).length;
-        if (closes > opens || (hadOuterBracket && closes === 1 && opens === 0)) {
-            preview = preview.slice(0, -1).trim();
-        }
-    }
-    if (preview.length > 70) preview = `${preview.slice(0, 69).trimEnd()}…`;
-    if (!preview) preview = 'Direction';
-    const wordCount = _countOocWords(rawTrimmed);
+    const normalized = normalizeOocDirection(code);
+    const preview = getOocPreview(code);
+    const wordCount = countOocWords(code);
     const escapedPreview = _escOocHtml(preview);
     const escapedText = _escOocHtml(normalized);
     return `<div class="scp-ooc-card"><div class="scp-ooc-header"><button type="button" class="scp-ooc-toggle" aria-expanded="false" title="Expand to inspect or edit"><i class="fa-solid fa-chevron-right scp-ooc-chevron" aria-hidden="true"></i><i class="fa-solid fa-clapperboard scp-ooc-icon" aria-hidden="true"></i><span class="scp-ooc-badge">OOC</span><span class="scp-ooc-preview">${escapedPreview}</span><span class="scp-ooc-wc">~${wordCount}w</span></button><div class="scp-ooc-actions"><button type="button" class="scp-ooc-btn scp-ooc-insert-btn" title="Insert into SillyTavern chat input (never auto-sends)"><i class="fa-solid fa-arrow-turn-down" aria-hidden="true"></i><span>Insert</span></button><button type="button" class="scp-ooc-btn scp-ooc-copy-btn" title="Copy to clipboard"><i class="fa-regular fa-copy" aria-hidden="true"></i><span>Copy</span></button></div></div><div class="scp-ooc-body"><textarea class="scp-ooc-textarea" spellcheck="false" aria-label="Editable OOC direction">${escapedText}</textarea></div></div>`;
@@ -97,7 +82,7 @@ export function renderMarkdown(text) {
             _pruneHtmlBlockRegistry();
             return `\x00H${id}\x00`;
         }
-        if (langLower === 'ooc' || langLower === 'scene-direction' || /^\[ooc:/i.test(code.trim())) {
+        if (isOocDirectionCodeBlock(lang, code)) {
             const i = codeBlocks.length;
             codeBlocks.push(_buildOocDirectionCard(code));
             return `\x00B${i}\x00`;
@@ -475,7 +460,7 @@ function _ensureOocCardHandlers() {
         if (!ta?.classList?.contains?.('scp-ooc-textarea')) return;
         const card = ta.closest('.scp-ooc-card');
         const wc = card?.querySelector('.scp-ooc-wc');
-        if (wc) wc.textContent = `~${_countOocWords(ta.value)}w`;
+        if (wc) wc.textContent = `~${countOocWords(ta.value)}w`;
     });
 }
 

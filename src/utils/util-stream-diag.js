@@ -7,9 +7,10 @@
 // empty or truncated replies instead of showing generic empty-response toasts.
 
 const MAX_TOKENS_REASONS = ['length', 'max_tokens', 'max_output_tokens', 'stop_limit', 'model_length'];
+const TOOL_ERROR_REASONS = ['malformed_function_call', 'unexpected_tool_call', 'too_many_tool_calls'];
 const BLOCK_REASONS = [
     'safety', 'prohibited_content', 'blocklist', 'spii', 'recitation',
-    'image_safety', 'content_filter', 'refusal', 'language', 'malformed_function_call',
+    'image_safety', 'content_filter', 'refusal', 'language',
 ];
 
 function errorText(err) {
@@ -28,6 +29,7 @@ export function collectDiagnostics(diag, data) {
     else if (typeof data.message === 'string' && !data.choices && !data.candidates && !data.type) diag.error = data.message;
     else if (data.detail && !data.choices) diag.error = errorText(data.detail);
 
+    if (typeof data.provider === 'string' && data.provider) diag.provider = data.provider;
     if (data.promptFeedback?.blockReason) diag.blockReason = data.promptFeedback.blockReason;
 
     const addText = t => {
@@ -55,6 +57,8 @@ export function collectDiagnostics(diag, data) {
 
     for (const c of data.choices || []) {
         if (c?.finish_reason) diag.finishReason = c.finish_reason;
+        if (c?.native_finish_reason) diag.nativeFinishReason = c.native_finish_reason;
+        if (c?.error && !diag.choiceError) diag.choiceError = errorText(c.error);
         const delta = c?.delta;
         const msg = c?.message;
         if (delta?.refusal || msg?.refusal) diag.refusal = delta?.refusal || msg?.refusal;
@@ -120,31 +124,51 @@ export function isMaxTokensReason(reason) {
     return !!reason && MAX_TOKENS_REASONS.includes(String(reason).toLowerCase());
 }
 
+export function isToolErrorReason(reason) {
+    return !!reason && TOOL_ERROR_REASONS.includes(String(reason).toLowerCase());
+}
+
 export function isBlockReason(reason) {
     return !!reason && BLOCK_REASONS.includes(String(reason).toLowerCase());
 }
 
 export function explainEmptyReply(diag) {
     if (!diag) return null;
-    if (diag.error) return `The provider returned an error: ${diag.error}`;
+    const providerSuffix = diag.provider ? ` (${diag.provider})` : '';
+    const finishNorm = String(diag.finishReason || '').toLowerCase();
+    const nativeNorm = String(diag.nativeFinishReason || '').toLowerCase();
+    const reasonLabel = (diag.nativeFinishReason && nativeNorm !== finishNorm)
+        ? (diag.finishReason ? `${diag.finishReason} / ${diag.nativeFinishReason}` : diag.nativeFinishReason)
+        : (diag.nativeFinishReason || diag.finishReason);
+
+    if (diag.error) return `The provider${providerSuffix} returned an error: ${diag.error}`;
     if (diag.blockReason) {
-        return `The provider blocked the prompt (${diag.blockReason}). Try rephrasing or switching models for this request.`;
+        return `The provider${providerSuffix} blocked the prompt (${diag.blockReason}). Try rephrasing or switching models for this request.`;
     }
     if (diag.refusal) return `The model refused: ${diag.refusal}`;
-    if (isBlockReason(diag.finishReason)) {
+    if (isToolErrorReason(diag.nativeFinishReason) || isToolErrorReason(diag.finishReason)) {
+        const reason = diag.nativeFinishReason || diag.finishReason;
+        return `The model attempted a native function call that the provider${providerSuffix} rejected (${reason}). ST-Copilot uses plain-text tool_call blocks; try regenerating or disabling tools for this turn.`;
+    }
+    if (isBlockReason(diag.nativeFinishReason) || isBlockReason(diag.finishReason)) {
         const extra = diag.finishMessage ? ` ${diag.finishMessage}` : '';
-        return `The provider stopped the reply with no text (finish reason ${diag.finishReason}), which indicates a content filter or block.${extra}`;
+        return `The provider${providerSuffix} stopped the reply with no text (finish reason ${reasonLabel}), which indicates a content filter or block.${extra}`;
     }
     if (diag.functionCall) {
         return 'The model returned a native function call instead of text, which ST-Copilot does not execute directly. Try regenerating or switching models.';
     }
     if (diag.providerTextChars > 0) {
-        return `The provider sent ${diag.providerTextChars} characters of text, but SillyTavern passed none of it on. Preview: "${(diag.providerTextHead || '').slice(0, 120)}"`;
+        return `The provider${providerSuffix} sent ${diag.providerTextChars} characters of text, but SillyTavern passed none of it on. Preview: "${(diag.providerTextHead || '').slice(0, 120)}"`;
+    }
+    if (finishNorm === 'error' || diag.choiceError) {
+        const detail = diag.nativeFinishReason || diag.choiceError || diag.finishReason;
+        const thoughtNote = diag.providerThoughtChars > 0 ? ` after ${diag.providerThoughtChars} characters of reasoning` : '';
+        return `The provider${providerSuffix} ended the reply with an error (${detail})${thoughtNote}.`;
     }
     if (diag.providerThoughtChars > 0 && !isMaxTokensReason(diag.finishReason)) {
         return `The model only produced reasoning/thinking (${diag.providerThoughtChars} characters) and no final answer text. Try again or lower thinking effort.`;
     }
     if (isMaxTokensReason(diag.finishReason)) return null;
-    if (diag.finishReason) return `The provider ended the reply with no text (finish reason ${diag.finishReason}).`;
+    if (reasonLabel) return `The provider${providerSuffix} ended the reply with no text (finish reason ${reasonLabel}).`;
     return null;
 }

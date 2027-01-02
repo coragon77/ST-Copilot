@@ -302,14 +302,16 @@ export const MEMORY_FORMAT_BLOCK = `\`\`\`memory-update\n[\n  {"action":"add","s
 
 export const DEFAULT_TOOLS_PROMPT = `Imperative: NEVER hallucinate missing context. If chat history, specific lore, or data appears absent, DO NOT assume the chat hasn't started or the data doesn't exist. You MUST proactively use your tools to fetch, verify, and retrieve the actual state before answering.
 
-Process: Output \`tool_call\` JSON block -> Receive result -> Finalize response to the Human. You may chain tools sequentially.
+Process: Output a plain-text \`tool_call\` fenced Markdown code block -> Receive result -> Finalize response to the Human. You may chain tools sequentially.
+
+IMPORTANT: Native function/tool calling is NOT enabled on this endpoint. NEVER invoke native tool/function calls or function-call syntax — emit ONLY plain-text Markdown \`tool_call\` blocks in your normal text reply.
 
 <available_tools>
 {{tools_list}}
 </available_tools>
 
 <output_format>
-{{tool_call_format}}.
+{{tool_call_format}}
 </output_format>`;
 export const TOOL_CALL_FORMAT_BLOCK = `\`\`\`tool_call\n{"name": "tool_name","input": {"parameter_name": "value"}}\n\`\`\``;
 
@@ -339,6 +341,7 @@ export const KNOWN_DEFAULT_PROMPT_HASHES = [
     'bb2qakzoja', // DEFAULT_SYSTEM_PROMPT - 47d96cb V2.8.0 - Bug Fixes
     '8wjmde2h6j', // DEFAULT_MEMORY_PROMPT - 47d96cb V2.8.0 - Bug Fixes
     '2fkihst55dg', // DEFAULT_TOOLS_PROMPT - 47d96cb V2.8.0 - Bug Fixes
+    '11bqiq10cee', // DEFAULT_TOOLS_PROMPT - explicit no-native-tool-calling rule (Gemini Helium)
     '30bz182qu1',
     'vz2t7x3byv', // DEFAULT_LB_MANAGE_PROMPT - 4c7fa7b V2.8.2 - Proposed Edits Updates
     '1l9b3r7kzx2', // DEFAULT_SYSTEM_PROMPT - 3b5f393 V2.8.3 - Search Tools Upgrade and Bug Fixes

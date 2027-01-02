@@ -14,7 +14,15 @@ import { escHtml } from './utils/util-dom.js';
 import { xmlAttribute } from './utils/util-xml.js';
 import { _ensureWrapped, createReasoningClock, promptHash } from './utils/util-text.js';
 import { getUserPersona, getStRoleplayPrompts, promptTextRevision, isMsgHidden } from './utils/util-st.js';
+import { computeVisibleMessageDepth } from './utils/util-chat-depth.js';
 import { diagnoseResponse, collectDiagnostics, isMaxTokensReason, explainEmptyReply } from './utils/util-stream-diag.js';
+import {
+    extractNativeToolCallsAsBlocks,
+    shouldRetryToolError,
+    buildToolFollowupHint,
+    FOLLOWUP_TOOL_ERROR_RETRY_NUDGE,
+    INITIAL_TOOL_ERROR_RETRY_NUDGE,
+} from './utils/util-native-tools.js';
 import { recordStat, SM } from './features/feature-stats.js';
 import { _mergeContent, _processAttachmentsBeforeSend } from './features/feature-attachments.js';
 
@@ -414,10 +422,10 @@ export async function assembleMessages(session, settings, pendingUserText, pendi
     if (depth > 0 || hasPicked) {
         const slice = getMainChatSlice(depth, session, settings);
         if (slice.length) {
-            const chatTotal = SillyTavern.getContext().chat?.length ?? 0;
+            const chat = SillyTavern.getContext().chat;
             if (previewState && settings.applyRegexToContext) previewState.deferredRegex = true;
             const processedSlice = previewState ? slice : await Promise.all(slice.map(async m => ({
-                ...m, content: await applyRegexIfEnabled(m.content, m.role === 'user', chatTotal - m.chatIndex - 1, checkCurrent),
+                ...m, content: await applyRegexIfEnabled(m.content, m.role === 'user', computeVisibleMessageDepth(chat, m.chatIndex), checkCurrent),
             })));
             checkCurrent();
             const ctx = SillyTavern.getContext();
@@ -1316,6 +1324,13 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
                 finishReason = data.choices?.[0]?.finish_reason || data.candidates?.[0]?.finishReason || data.finish_reason || data.stop_reason;
                 const ext = deepExtract(data);
                 text = ext.t || '';
+                if (settings.toolsEnabled && !/```tool_call/i.test(text)) {
+                    const nativeBlocks = extractNativeToolCallsAsBlocks(data);
+                    if (nativeBlocks) {
+                        text = text.trim() ? `${text.trim()}\n\n${nativeBlocks}` : nativeBlocks;
+                        _dbgAdd('NATIVE_TOOL_CALL_RESCUED', { source: 'custom' });
+                    }
+                }
                 reasoning = ext.r;
             }
         } catch (e) {
@@ -1601,6 +1616,13 @@ async function _callGenerateCore(session, settings, pendingText, onChunk, { prep
         } else {
             const ext = deepExtract(value);
             text = ext.t.trim();
+            if (settings.toolsEnabled && !/```tool_call/i.test(text)) {
+                const nativeBlocks = extractNativeToolCallsAsBlocks(value);
+                if (nativeBlocks) {
+                    text = text ? `${text}\n\n${nativeBlocks}` : nativeBlocks;
+                    _dbgAdd('NATIVE_TOOL_CALL_RESCUED', { source: 'st' });
+                }
+            }
             reasoning = ext.r;
             lastValue = value;
         }
@@ -1873,12 +1895,11 @@ export async function runToolRounds({ session, settings, result, msgEl, contentE
             : '';
         const readmeReferences = roundEntries.filter(entry => entry.name === GITHUB_README_TOOL && entry.result?.source_url);
         const isLastRound = round === maxRounds - 1;
-        const continueHint = isLastRound
-            ? 'This was the final tool round: further tool calls will NOT run. Do not emit any more tool calls. Write your complete final answer now using the results above.'
-            : 'CONTINUE your response using these results. Write exactly where you left off.';
+        const toolResultsPrefix = `<tool_results>\n${toolResultsText}\n</tool_results>${readmeReminder}`;
+        const continueHint = buildToolFollowupHint(isLastRound);
         extraHistory.push({
             role: 'user',
-            content: `<tool_results>\n${toolResultsText}\n</tool_results>${readmeReminder}\n\n${continueHint}`,
+            content: `${toolResultsPrefix}\n\n${continueHint}`,
             readmeContext: readmeReferences.length > 0,
         });
 
@@ -1887,44 +1908,60 @@ export async function runToolRounds({ session, settings, result, msgEl, contentE
         const bar = document.getElementById('scp-thinking-bar');
         if (bar) bar.style.display = 'flex';
 
-        const cursor = document.createElement('span');
-        cursor.className = 'scp-stream-cursor';
-        const tempSession = { ...session, messages: [
+        const buildTempSession = () => ({ ...session, messages: [
             ...session.messages.filter(m => m.id !== excludeMsgId && !m._tcTemp),
             ...extraHistory.map((eh, index) => ({ id: `tc_request_${round}_${index}`, ...eh, timestamp: Date.now(), _tcTemp: true })),
-        ] };
+        ] });
 
         let nextResult;
         let roundMs = null;
-        let roundController = null;
+        const runFollowupGenerate = async (targetSession) => {
+            const cursor = document.createElement('span');
+            cursor.className = 'scp-stream-cursor';
+            let roundController = null;
+            try {
+                return await callGenerate(targetSession, settings, null, (t, r, ms) => {
+                    if (ms != null) roundMs = ms;
+                    onProgress?.(accumulatedText + (t ? '\n\n' + t : ''), accumulatedReasoning ? accumulatedReasoning + (r ? '\n\n' + r : '') : r);
+                    scheduleStreamRender(() => _updateLiveUI(t, r, ms, cursor), operationController);
+                }, { isCurrent, onController: controller => {
+                    roundController = controller;
+                    // Stop may target the provider controller while this round is streaming.
+                    // Propagate that abort to the whole operation so partial text is settled.
+                    if (operationController) controller.signal.addEventListener('abort', () => operationController.abort(), { once: true });
+                    onController?.(controller);
+                }, onReadmeContext: () => {
+                    for (const entry of readmeReferences) entry.referenceForwarded = true;
+                    onReadmeContext?.();
+                } });
+            } finally {
+                // The provider clears its controller on completion. Restore the
+                // operation controller before the next tool wait, without stealing
+                // Stop from a different generation that may have started meanwhile.
+                if (operationController && !operationController.signal.aborted && (!isCurrent || isCurrent()) &&
+                    (!state.abortController || state.abortController === roundController)) state.abortController = operationController;
+                // runs on success, abort and error alike: no late frame or stray cursor
+                cancelStreamRender(operationController);
+                cursor.remove();
+            }
+        };
+
         try {
-            nextResult = await callGenerate(tempSession, settings, null, (t, r, ms) => {
-                if (ms != null) roundMs = ms;
-                onProgress?.(accumulatedText + (t ? '\n\n' + t : ''), accumulatedReasoning ? accumulatedReasoning + (r ? '\n\n' + r : '') : r);
-                scheduleStreamRender(() => _updateLiveUI(t, r, ms, cursor), operationController);
-            }, { isCurrent, onController: controller => {
-                roundController = controller;
-                // Stop may target the provider controller while this round is streaming.
-                // Propagate that abort to the whole operation so partial text is settled.
-                if (operationController) controller.signal.addEventListener('abort', () => operationController.abort(), { once: true });
-                onController?.(controller);
-            }, onReadmeContext: () => {
-                for (const entry of readmeReferences) entry.referenceForwarded = true;
-                onReadmeContext?.();
-            } });
+            nextResult = await runFollowupGenerate(buildTempSession());
+            if (shouldRetryToolError(nextResult) && (!isCurrent || isCurrent()) && !operationController?.signal.aborted) {
+                _dbgAdd('TOOL_ERROR_AUTO_RETRY', {
+                    phase: 'followup',
+                    round: round + 2,
+                    reason: nextResult.diag?.nativeFinishReason || nextResult.diag?.finishReason,
+                });
+                if (thinkingText) thinkingText.textContent = `Round ${round + 2}/${maxRounds + 1} (retrying plain text)…`;
+                extraHistory[extraHistory.length - 1].content = `${toolResultsPrefix}\n\n${FOLLOWUP_TOOL_ERROR_RETRY_NUDGE}`;
+                nextResult = await runFollowupGenerate(buildTempSession());
+            }
         } catch (error) {
             if (!accumulatedText.replace(/```tool_call\b[\s\S]*?```/gi, '').trim() || operationController?.signal.aborted || (isCurrent && !isCurrent())) throw error;
             toastr.warning('Tool follow-up failed. Kept the response received so far.', EXT_DISPLAY);
             return { ...combined, text: accumulatedText, reasoning: accumulatedReasoning, interrupted: true };
-        } finally {
-            // The provider clears its controller on completion. Restore the
-            // operation controller before the next tool wait, without stealing
-            // Stop from a different generation that may have started meanwhile.
-            if (operationController && !operationController.signal.aborted && (!isCurrent || isCurrent()) &&
-                (!state.abortController || state.abortController === roundController)) state.abortController = operationController;
-            // runs on success, abort and error alike: no late frame or stray cursor
-            cancelStreamRender(operationController);
-            cursor.remove();
         }
 
         if (isCurrent && !isCurrent()) return null;
@@ -2138,6 +2175,24 @@ export async function runGenerate(session, userText, addUserMsg = true, processe
             },
         });
         if (isCurrent() && !state.abortController) state.abortController = operationController;
+
+        if (shouldRetryToolError(result) && isCurrent() && !operationController.signal.aborted) {
+            _dbgAdd('TOOL_ERROR_AUTO_RETRY', {
+                phase: 'initial',
+                reason: result.diag?.nativeFinishReason || result.diag?.finishReason,
+            });
+            const thinkingText = document.getElementById('scp-thinking-text');
+            if (thinkingText) thinkingText.textContent = 'Retrying in plain text…';
+            result = await callGenerate(session, settings, null, onChunk, {
+                preparedMessages: [...fullMessages, { role: 'user', content: INITIAL_TOOL_ERROR_RETRY_NUDGE }],
+                preparedReadmeContext, isCurrent, onReadmeContext: markReadmeContext,
+                onController(controller) {
+                    operationController.signal.addEventListener('abort', () => controller.abort(), { once: true });
+                    controller.signal.addEventListener('abort', () => operationController.abort(), { once: true });
+                },
+            });
+            if (isCurrent() && !state.abortController) state.abortController = operationController;
+        }
 
         // From here on only authoritative renders: a late streaming frame must not overwrite them.
         cancelStreamRender(operationController);
